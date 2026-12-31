@@ -6,9 +6,12 @@ import subprocess as sp
 import audioop
 import time
 import json
+import logging
 import re
 import sys
 import threading
+
+logger = logging.getLogger(__name__)
 
 """
 Main bot class
@@ -20,6 +23,12 @@ class MumbleBot:
 	def __init__(self):  # Defines configuration file
 		with open("config.json") as f:
 			config = json.load(f)
+
+		level = config.get("log_level", "INFO")
+		levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+		if not isinstance(level, str) or level.upper() not in levels:
+			raise ValueError("log_level must be one of " + ", ".join(levels))
+		logger.setLevel(level.upper())
 
 		self.messages = Messages()
 		self.configurables = Configurables(config, self.messages)
@@ -76,8 +85,8 @@ class MumbleBot:
 
 	def mainLoop(self):
 		while True:
-			print("Start Tick Processing")
-			print("Current queue:", self.configurables.queue)
+			logger.debug("Start Tick Processing")
+			logger.debug("Queue length %d", len(self.configurables.queue))
 			if len(self.configurables.queue) > 0: # If there are songs queued
 				url = self.configurables.queue.pop(0) # Pop next item in queue
 				# Get title of next item in queue
@@ -92,14 +101,14 @@ class MumbleBot:
 
 				# Begin downloading video to stdout pipe to wave_file
 				if "youtube.com" in url or "youtu.be" in url:
-					print("Looks like a YouTube link.")
+					logger.debug("Looks like a YouTube link.")
 					command = 	["youtube-dl",
 								"-f", "bestaudio",
 								url,
 								"--buffer-size", "2M",
 								"-o", "-"]
 				else:
-					print("Doesn't look like a YouTube link.")
+					logger.debug("Doesn't look like a YouTube link.")
 					command = ["youtube-dl",
 								url,
 								"--buffer-size", "2M",
@@ -125,7 +134,7 @@ class MumbleBot:
 								stdin=wave_file, bufsize=1024)
 				self.processes.track(sound)
 
-				print("Playing")
+				logger.info("Playing")
 				self.configurables.playing = True
 				self.updateComment()
 				# Send audio bytes to Mumble sound queue and play
@@ -135,7 +144,7 @@ class MumbleBot:
 						break
 					# Add raw sound to mumble output buffer
 					self.mumble.sound_output.add_sound(raw_music)
-				print("Buffer filled")
+				logger.debug("Buffer filled")
 				self.updateComment()
 
 				# Wait for Mumble to output sound buffer to server
@@ -146,7 +155,7 @@ class MumbleBot:
 				self.configurables.playing = False
 				self.currentSongMessage = (
 					"<p>Currently Playing:</p>\n<p>Nothing!</p>")
-			print("Tick Processing Completed")
+			logger.debug("Tick Processing Completed")
 			self.updateComment()
 			time.sleep(2)
 			if self.configurables.serverDied:
@@ -212,8 +221,8 @@ class Callbacks:
 					else:
 						self.mumblebot.mumble.users[actor].send_text_message(
 							"Please provide a speed between 0.5 and 2")
-				except Exception as e:
-					print(e)
+				except Exception:
+					logger.exception("Could not change playback speed")
 					self.mumblebot.mumble.users[actor].send_text_message(
 							"Please provide a speed between 0.5 and 2")
 
@@ -269,7 +278,7 @@ class Configurables:
 		try:
 			target = float(target)
 		except ValueError:
-			print("[!] Invalid Speed Received.")
+			logger.warning("Invalid speed received")
 			return False
 
 		if target <= 2 and target >= 0.5: # Limits of the ffmpeg filter.
@@ -322,8 +331,8 @@ class ProcessManager:
 		try:
 			process.terminate()
 			process.wait(timeout=5)
-		except TimeoutExpired:
-			print("Process refused to exit. It has been killed.")
+		except sp.TimeoutExpired:
+			logger.warning("Killing process after timeout")
 			process.kill()
 
 	def track(self, process):
@@ -337,6 +346,8 @@ class ProcessManager:
 			threading.Thread(target=self._kill, args=(p,)).start()
 
 
-bot_instance = MumbleBot()
-bot_instance.startBot()
-bot_instance.mainLoop()
+if __name__ == "__main__":
+	logging.basicConfig()
+	bot_instance = MumbleBot()
+	bot_instance.startBot()
+	bot_instance.mainLoop()
